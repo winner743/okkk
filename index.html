@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WNR HUB</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: 24px 16px 48px;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at 20% 0%, #2a1f4d 0%, #14121f 55%);
+    color: #ecebf5; display: flex; flex-direction: column; align-items: center;
+  }
+  h1 { margin: 12px 0 4px; font-size: 1.8rem; }
+  .sub { margin: 0 0 24px; color: #a9a5c7; text-align: center; }
+  .grid { width: 100%; max-width: 760px; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+  .card { background: #1d1a2e; border: 1px solid #38335a; border-radius: 16px; padding: 20px; }
+  .card h2 { margin: 0 0 6px; font-size: 1.15rem; }
+  .card p { margin: 0 0 14px; color: #b9b5d6; font-size: .92rem; line-height: 1.45; }
+  input[type=text] {
+    width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #4a4478; background: #12101e; color: #fff;
+    font: 600 1rem ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; text-transform: uppercase;
+  }
+  .btn {
+    display: block; width: 100%; margin-top: 10px; text-align: center; text-decoration: none; font: 600 1rem inherit;
+    padding: 14px 16px; border: 0; border-radius: 12px; color: #fff; cursor: pointer;
+    background: linear-gradient(135deg, #8d5be0, #b08ce8);
+  }
+  .btn[disabled] { opacity: .5; cursor: wait; }
+  .btn.ok { background: linear-gradient(135deg, #2e9b5b, #4cc383); }
+  .msg { margin-top: 10px; min-height: 1.2em; font-size: .88rem; }
+  .err { color: #ff8fa3; } .good { color: #7ee2a8; }
+  .hint { margin-top: 20px; max-width: 760px; font-size: .8rem; color: #9a96bb; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <h1>WNR HUB</h1>
+  <p class="sub">Android needs a token. PC is open.</p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Android</h2>
+      <p>Enter your token to unlock <b>WNR_HUB.apk</b>.</p>
+      <input id="token" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <button id="unlock" class="btn">Unlock</button>
+      <a id="dl" class="btn ok" style="display:none" rel="noopener">Download WNR_HUB.apk</a>
+      <div id="msg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>PC (Windows)</h2>
+      <p>All project files except the Android folder.</p>
+      <a class="btn" href="WNR_HUB_PC.zip" download="WNR_HUB_PC.zip">Download WNR_HUB_PC.zip</a>
+    </section>
+  </div>
+
+  <p class="hint">Android: uninstall the original game first (the signature changes), then install WNR_HUB.apk.</p>
+
+<script>
+// CRYPTO-START
+const ITER_DEFAULT = 200000;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const b64 = {
+  to: (buf) => { let s = ''; for (const b of new Uint8Array(buf)) s += String.fromCharCode(b); return btoa(s); },
+  from: (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)),
+};
+const normToken = (t) => String(t).trim().toUpperCase();
+async function deriveKey(token, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(normToken(token)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function sealEntry(token, payload, iter) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveKey(token, salt, iter);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(payload)));
+  return { s: b64.to(salt), i: b64.to(iv), c: b64.to(ct) };
+}
+async function openEntry(token, entry, iter) {
+  try {
+    const key = await deriveKey(token, b64.from(entry.s), iter);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64.from(entry.i) }, key, b64.from(entry.c));
+    return JSON.parse(dec.decode(pt));
+  } catch (e) {
+    return null; // wrong token (GCM tag mismatch) or damaged entry
+  }
+}
+// CRYPTO-END
+
+const $ = (id) => document.getElementById(id);
+const msg = (t, cls) => { $('msg').textContent = t; $('msg').className = 'msg ' + (cls || ''); };
+
+async function unlock() {
+  const token = normToken($('token').value);
+  if (token.length < 8) return msg('Enter your token first.', 'err');
+  $('unlock').disabled = true;
+  $('dl').style.display = 'none';
+  msg('Checking...');
+  try {
+    const res = await fetch('vault.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error('vault.json missing');
+    const vault = await res.json();
+    if (!vault || vault.v !== 1 || !Array.isArray(vault.entries)) throw new Error('vault.json invalid');
+    for (const entry of vault.entries) {
+      const p = await openEntry(token, entry, vault.iter || ITER_DEFAULT);
+      if (!p) continue;
+      if (typeof p.url !== 'string' || !p.url.startsWith('https://')) return msg('Vault entry is broken.', 'err');
+      if (p.exp && Date.now() > Date.parse(p.exp + 'T23:59:59')) return msg('This token has expired.', 'err');
+      $('dl').href = p.url;
+      $('dl').style.display = 'block';
+      return msg(p.note ? 'Unlocked: ' + p.note : 'Unlocked.', 'good');
+    }
+    msg('Wrong token.', 'err');
+  } catch (e) {
+    msg('Could not load vault.json (' + e.message + ').', 'err');
+  } finally {
+    $('unlock').disabled = false;
+  }
+}
+$('unlock').addEventListener('click', unlock);
+$('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') unlock(); });
+</script>
+</body>
+</html>
