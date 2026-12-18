@@ -1,2 +1,3 @@
-# okkk
-Website deployed via GitHub Pages
+# Okkk
+
+Hosted on GitHub Pages.
